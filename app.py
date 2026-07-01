@@ -14,11 +14,28 @@ st.title("Dashboard Analisis Multi-Tahap Pelayanan & Antrean")
 st.subheader("Evaluasi Sistem e-Resep Unit Farmasi RS Gatoel")
 st.markdown("---")
 
+# Template terbaru (per Juli 2026) punya 16 kolom data: metadata (No, Poli,
+# Tanggal, Jumlah Antrian) + 6 tahap layanan, masing-masing punya kolom
+# "Waktu" (total) dan "Rata-rata".
 NAMA_KOLOM = [
     "No", "Poli", "Tanggal", "Jumlah_Antrian",
-    "Waktu_Layanan_Poli_Total", "Rata_Layanan_Poli",
+    "Waktu_Tunggu_Admisi_Total", "Rata_Tunggu_Admisi",
+    "Waktu_Layan_Admisi_Total", "Rata_Layan_Admisi",
+    "Waktu_Tunggu_Poli_Total", "Rata_Tunggu_Poli",
+    "Waktu_Layan_Poli_Total", "Rata_Layan_Poli",
     "Waktu_Tunggu_Farmasi_Total", "Rata_Tunggu_Farmasi",
-    "Waktu_Layanan_Farmasi_Total", "Rata_Layanan_Farmasi",
+    "Waktu_Layan_Farmasi_Total", "Rata_Layan_Farmasi",
+]
+JUMLAH_KOLOM_TEMPLATE = len(NAMA_KOLOM)  # 16
+
+# Pasangan (kolom mentah -> kolom menit) untuk tiap tahap pelayanan
+TAHAP_LAYANAN = [
+    ("Rata_Tunggu_Admisi", "Mnt_Tunggu_Admisi", "Tunggu Admisi"),
+    ("Rata_Layan_Admisi", "Mnt_Layan_Admisi", "Layan Admisi"),
+    ("Rata_Tunggu_Poli", "Mnt_Tunggu_Poli", "Tunggu Poli"),
+    ("Rata_Layan_Poli", "Mnt_Layan_Poli", "Layan Poli"),
+    ("Rata_Tunggu_Farmasi", "Mnt_Tunggu_Farmasi", "Tunggu Farmasi"),
+    ("Rata_Layan_Farmasi", "Mnt_Layan_Farmasi", "Layan Farmasi"),
 ]
 
 
@@ -26,9 +43,10 @@ NAMA_KOLOM = [
 # FUNGSI BANTU
 # =========================================================================
 def konversi_ke_menit(val):
-    """Ubah nilai durasi (datetime.time, string 'HH:MM:SS', atau string
-    'X days, HH:MM:SS') menjadi angka menit. Mengembalikan 0.0 jika kosong
-    atau tidak bisa dibaca, supaya tidak pernah melempar error ke halaman."""
+    """Ubah nilai durasi (datetime.time, datetime.timedelta, string
+    'HH:MM:SS', atau string 'X days, HH:MM:SS') menjadi angka menit.
+    Mengembalikan 0.0 jika kosong atau tidak bisa dibaca, supaya tidak
+    pernah melempar error ke halaman."""
     if pd.isna(val):
         return 0.0
     try:
@@ -48,12 +66,13 @@ def bersihkan_nama_poli(x):
     return m.group(1) if m else str(x).strip()
 
 
-@st.cache_data(show_spinner=False)
-def cari_baris_awal_data(df_raw, batas_scan=30):
-    #Cari baris pertama di mana kolom 'No' berisi angka 1 (awal data asli).
-    #Ini membuat pembacaan file tahan terhadap variasi jumlah baris judul/header
-    #di atas tabel, karena tidak lagi hardcode index baris.
-    for i in range(min(batas_scan, len(df_raw))):
+def cari_baris_awal_data(df_raw, batas_scan=150):
+    """Cari baris pertama di mana kolom pertama ('No') berisi angka 1
+    (awal data asli). Batas scan dinaikkan ke 150 baris karena template
+    terbaru punya banyak baris judul/ringkasan (nama RS, alamat, info
+    Tahun/Bulan, ringkasan Task id 1-6) sebelum tabel data dimulai."""
+    batas = min(batas_scan, len(df_raw))
+    for i in range(batas):
         nilai = df_raw.iat[i, 0]
         try:
             if pd.notna(nilai) and float(nilai) == 1.0:
@@ -61,6 +80,35 @@ def cari_baris_awal_data(df_raw, batas_scan=30):
         except (ValueError, TypeError):
             continue
     return None
+
+
+@st.cache_data(show_spinner=False)
+def baca_dan_bersihkan(file_bytes: bytes, nama_file: str) -> pd.DataFrame:
+    """Membaca satu file Excel/CSV mentah (jumlah baris judul di atas tabel
+    bisa bervariasi) dan mengembalikan DataFrame bersih siap pakai."""
+    buf = io.BytesIO(file_bytes)
+
+    if nama_file.lower().endswith(".csv"):
+        df_raw = pd.read_csv(buf, header=None)
+    else:
+        df_raw = pd.read_excel(buf, header=None)
+
+    if df_raw.shape[1] < JUMLAH_KOLOM_TEMPLATE:
+        raise ValueError(
+            f"File '{nama_file}' hanya punya {df_raw.shape[1]} kolom, "
+            f"diharapkan minimal {JUMLAH_KOLOM_TEMPLATE} kolom sesuai template."
+        )
+
+    # Cari baris awal data secara otomatis (tahan variasi jumlah baris judul)
+    baris_awal = cari_baris_awal_data(df_raw)
+    if baris_awal is None:
+        raise ValueError(
+            f"Tidak menemukan baris awal data (kolom 'No' dimulai dari 1) "
+            f"di file '{nama_file}'. Cek apakah struktur filenya sesuai template."
+        )
+
+    # Data riil dimulai dari baris yang ditemukan
+    df = df_raw.iloc[baris_awal:, :JUMLAH_KOLOM_TEMPLATE].copy()
     df.columns = NAMA_KOLOM
 
     # Buang baris kosong / baris footer ("Dicetak pada ...")
@@ -74,16 +122,12 @@ def cari_baris_awal_data(df_raw, batas_scan=30):
 
     df["Jumlah_Antrian"] = pd.to_numeric(df["Jumlah_Antrian"], errors="coerce").fillna(0).astype(int)
 
-    for kol_asal, kol_baru in [
-        ("Rata_Layanan_Poli", "Mnt_Layanan_Poli"),
-        ("Rata_Tunggu_Farmasi", "Mnt_Tunggu_Farmasi"),
-        ("Rata_Layanan_Farmasi", "Mnt_Layanan_Farmasi"),
-    ]:
+    for kol_asal, kol_baru, _label in TAHAP_LAYANAN:
         df[kol_baru] = df[kol_asal].apply(konversi_ke_menit)
 
-    df["Mnt_Total_Per_Pasien"] = (
-        df["Mnt_Layanan_Poli"] + df["Mnt_Tunggu_Farmasi"] + df["Mnt_Layanan_Farmasi"]
-    )
+    kolom_menit_semua = [kol_baru for _asal, kol_baru, _label in TAHAP_LAYANAN]
+    df["Mnt_Total_Per_Pasien"] = df[kolom_menit_semua].sum(axis=1)
+
     df["Sumber_File"] = nama_file
     df["Bulan"] = df["Tanggal"].dt.to_period("M").astype(str)
 
@@ -159,17 +203,18 @@ st.markdown("---")
 # =========================================================================
 st.markdown("### 3. Ringkasan")
 total_pasien = int(df_filter["Jumlah_Antrian"].sum())
-avg_layan_poli = round(df_filter["Mnt_Layanan_Poli"].mean(), 1)
-avg_tunggu_farmasi = round(df_filter["Mnt_Tunggu_Farmasi"].mean(), 1)
-avg_layan_farmasi = round(df_filter["Mnt_Layanan_Farmasi"].mean(), 1)
 avg_total = round(df_filter["Mnt_Total_Per_Pasien"].mean(), 1)
 
-k1, k2, k3, k4, k5 = st.columns(5)
+k1, k2 = st.columns(2)
 k1.metric("Total Antrean Pasien", f"{total_pasien:,} Orang")
-k2.metric("Rata-rata Layanan Poli", f"{avg_layan_poli} Menit")
-k3.metric("Rata-rata Tunggu Farmasi", f"{avg_tunggu_farmasi} Menit", delta="Tahap Krusial", delta_color="inverse")
-k4.metric("Rata-rata Layanan Farmasi", f"{avg_layan_farmasi} Menit")
-k5.metric("Rata-rata Total per Pasien", f"{avg_total} Menit")
+k2.metric("Rata-rata Total Waktu per Pasien (6 Tahap)", f"{avg_total} Menit")
+
+st.markdown("#### Rata-rata Durasi per Tahap")
+kolom_kpi = st.columns(6)
+for kolom, (_asal, kol_menit, label) in zip(kolom_kpi, TAHAP_LAYANAN):
+    nilai = round(df_filter[kol_menit].mean(), 1)
+    delta = "Tahap Krusial" if kol_menit == "Mnt_Tunggu_Farmasi" else None
+    kolom.metric(label, f"{nilai} Menit", delta=delta, delta_color="inverse")
 
 st.markdown("---")
 
@@ -179,21 +224,20 @@ st.markdown("---")
 st.markdown("### 4. Tren Waktu Pelayanan")
 st.caption("Rata-rata durasi tiap tahap, diagregasi per tanggal (gabungan seluruh poli terpilih).")
 
+kolom_menit_semua = [kol_baru for _asal, kol_baru, _label in TAHAP_LAYANAN]
+label_map = {kol_baru: label for _asal, kol_baru, label in TAHAP_LAYANAN}
+
 tren_harian = (
-    df_filter.groupby("Tanggal")[["Mnt_Layanan_Poli", "Mnt_Tunggu_Farmasi", "Mnt_Layanan_Farmasi"]]
+    df_filter.groupby("Tanggal")[kolom_menit_semua]
     .mean()
     .reset_index()
-    .rename(columns={
-        "Mnt_Layanan_Poli": "Layanan Poli",
-        "Mnt_Tunggu_Farmasi": "Tunggu Farmasi",
-        "Mnt_Layanan_Farmasi": "Layanan Farmasi",
-    })
+    .rename(columns=label_map)
 )
 
 fig_line = px.line(
     tren_harian,
     x="Tanggal",
-    y=["Layanan Poli", "Tunggu Farmasi", "Layanan Farmasi"],
+    y=list(label_map.values()),
     markers=True,
     title="Rata-rata Durasi per Tahap Pelayanan dari Waktu ke Waktu",
     labels={"value": "Durasi (Menit)", "variable": "Tahapan Pelayanan"},
@@ -234,13 +278,14 @@ st.markdown("---")
 if df_filter["Bulan"].nunique() > 1:
     st.markdown("### 6. Tren Antar Bulan")
     tren_bulanan = (
-        df_filter.groupby("Bulan")[["Mnt_Layanan_Poli", "Mnt_Tunggu_Farmasi", "Mnt_Layanan_Farmasi"]]
+        df_filter.groupby("Bulan")[kolom_menit_semua]
         .mean()
         .reset_index()
+        .rename(columns=label_map)
     )
     fig_bulan = px.bar(
         tren_bulanan, x="Bulan",
-        y=["Mnt_Layanan_Poli", "Mnt_Tunggu_Farmasi", "Mnt_Layanan_Farmasi"],
+        y=list(label_map.values()),
         barmode="group", title="Rata-rata Durasi per Tahap, Dibandingkan Antar Bulan",
         labels={"value": "Durasi (Menit)", "variable": "Tahapan Pelayanan"},
     )
@@ -251,10 +296,11 @@ if df_filter["Bulan"].nunique() > 1:
 # 7. TABEL DATA
 # =========================================================================
 st.markdown("### 7. Tabel Data Transaksional")
-kolom_tampil = [
-    "Sumber_File", "Bulan", "Poli", "Tanggal", "Jumlah_Antrian",
-    "Mnt_Layanan_Poli", "Mnt_Tunggu_Farmasi", "Mnt_Layanan_Farmasi", "Mnt_Total_Per_Pasien",
-]
+kolom_tampil = (
+    ["Sumber_File", "Bulan", "Poli", "Tanggal", "Jumlah_Antrian"]
+    + kolom_menit_semua
+    + ["Mnt_Total_Per_Pasien"]
+)
 st.dataframe(df_filter[kolom_tampil], use_container_width=True)
 
 csv_download = df_filter[kolom_tampil].to_csv(index=False).encode("utf-8")
