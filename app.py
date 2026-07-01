@@ -49,24 +49,18 @@ def bersihkan_nama_poli(x):
 
 
 @st.cache_data(show_spinner=False)
-def baca_dan_bersihkan(file_bytes: bytes, nama_file: str) -> pd.DataFrame:
-    """Membaca satu file Excel/CSV mentah (3 baris header seperti template
-    RS Gatoel) dan mengembalikan DataFrame bersih siap pakai."""
-    buf = io.BytesIO(file_bytes)
-
-    if nama_file.lower().endswith(".csv"):
-        df_raw = pd.read_csv(buf, header=None)
-    else:
-        df_raw = pd.read_excel(buf, header=None)
-
-    if df_raw.shape[1] < 10:
-        raise ValueError(
-            f"File '{nama_file}' hanya punya {df_raw.shape[1]} kolom, "
-            f"diharapkan minimal 10 kolom sesuai template."
-        )
-
-    # Data riil dimulai baris ke-4 (indeks ke-3), 3 baris di atasnya adalah header
-    df = df_raw.iloc[3:, :10].copy()
+def cari_baris_awal_data(df_raw, batas_scan=30):
+    #Cari baris pertama di mana kolom 'No' berisi angka 1 (awal data asli).
+    #Ini membuat pembacaan file tahan terhadap variasi jumlah baris judul/header
+    #di atas tabel, karena tidak lagi hardcode index baris.
+    for i in range(min(batas_scan, len(df_raw))):
+        nilai = df_raw.iat[i, 0]
+        try:
+            if pd.notna(nilai) and float(nilai) == 1.0:
+                return i
+        except (ValueError, TypeError):
+            continue
+    return None
     df.columns = NAMA_KOLOM
 
     # Buang baris kosong / baris footer ("Dicetak pada ...")
